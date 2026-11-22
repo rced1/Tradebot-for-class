@@ -52,7 +52,7 @@ class EdgarCollector(Collector):
     name = "edgar"
     URL = "https://www.sec.gov/cgi-bin/browse-edgar"
 
-    def __init__(self, user_agent: str, forms=("8-K", "4", "SC 13D"), count: int = 100):
+    def __init__(self, user_agent: str, forms=("8-K", "4", "SC 13D"), count: int = 40):
         self.user_agent, self.forms, self.count = user_agent, forms, count
 
     def fetch(self) -> list[SourceDoc]:

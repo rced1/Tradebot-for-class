@@ -50,11 +50,11 @@ class RedTeamResult:
     thesis: dict  # revised thesis
 
 
-def red_team(llm: ClaudeClient, model: str, store: SourceStore, thesis: dict) -> RedTeamResult:
+def red_team(llm: ClaudeClient, model: str, store: SourceStore, thesis: dict, effort: str = "high") -> RedTeamResult:
     ids = set(thesis["event"]["source_ids"]) | {i for c in thesis.get("claims", []) for i in c["source_ids"]}
     sources = "\n\n".join(as_quoted_data(store.get(i)) for i in sorted(ids) if i in store)
     resp = llm.create(
-        model=model, effort="high", max_tokens=16000, system=SYSTEM,
+        model=model, effort=effort, max_tokens=16000, system=SYSTEM,
         messages=[{"role": "user", "content": f"<thesis>\n{json.dumps(thesis, indent=1)}\n</thesis>\n\n{sources}"}],
         output_config=json_format(REDTEAM_SCHEMA),
     )

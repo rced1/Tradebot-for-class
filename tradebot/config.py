@@ -66,10 +66,14 @@ class LiquidityFilter:
 @dataclass(frozen=True)
 class AgentConfig:
     triage_model: str = "claude-haiku-5-5"
-    analyst_model: str = "claude-opus-5-5"   # swap to claude-sonnet-5-5 to save money
-    redteam_model: str = "claude-opus-5-5"
+    # Cheap profile: Sonnet 5.5 for analysis and red team (the doc's money-saving
+    # option). Set both to "claude-opus-5-5" for the full-strength analyst.
+    analyst_model: str = "claude-sonnet-5-5"
+    redteam_model: str = "claude-sonnet-5-5"
+    analysis_effort: str = "medium"
     materiality_threshold: int = 3
-    daily_token_budget: int = 2_000_000
+    max_deep_per_run: int = 3          # deep analyses per sweep (top events only)
+    daily_budget_usd: float = 1.00     # hard stop on API spend per day
     prompt_version_triage: str = "triage-v1"
     prompt_version_analyst: str = "analyst-v1"
     prompt_version_redteam: str = "redteam-v1"

@@ -150,7 +150,7 @@ class AnalystTools:
                            "mean_excess_return_pct": round(100 * sum(ex) / len(ex), 3)})
 
 
-def analyze(llm: ClaudeClient, model: str, tools: AnalystTools, tri: TriageResult) -> dict:
+def analyze(llm: ClaudeClient, model: str, tools: AnalystTools, tri: TriageResult, effort: str = "high") -> dict:
     """Run the tool loop and return the thesis dict (unvalidated)."""
     doc = tools.store.get(tri.source_id)
     user = (f"New event, triaged as {tri.event_type} (materiality {tri.materiality}, novelty {tri.novelty}, "
@@ -159,7 +159,7 @@ def analyze(llm: ClaudeClient, model: str, tools: AnalystTools, tri: TriageResul
     messages: list = [{"role": "user", "content": user}]
     for _ in range(MAX_TOOL_ROUNDS):
         resp = llm.create(
-            model=model, effort="high", max_tokens=16000,
+            model=model, effort=effort, max_tokens=16000,
             system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}],
             tools=TOOLS, messages=messages,
             output_config=json_format(THESIS_API_SCHEMA),

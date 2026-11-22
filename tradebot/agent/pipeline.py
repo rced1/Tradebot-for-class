@@ -45,17 +45,18 @@ class RunReport:
 class AgentPipeline:
     def __init__(self, settings: Settings, collectors: list[Collector],
                  prices: Callable[[list[str]], pd.DataFrame], llm: ClaudeClient | None = None,
-                 is_liquid: Callable[[str], bool] | None = None, max_deep_per_run: int = 10):
+                 is_liquid: Callable[[str], bool] | None = None, max_deep_per_run: int | None = None):
         self.s = settings
         self.collectors = collectors
         self.store = SourceStore(settings.source_store_path)
         self.ledger = SignalLedger(settings.ledger_path)
         self.exposures = ExposureMap(settings.data_dir / "exposure_map.json")
-        self.llm = llm or ClaudeClient(TokenBudget(settings.data_dir / "token_budget.json",
-                                                   settings.agent.daily_token_budget))
+        self.llm = llm or ClaudeClient(TokenBudget(settings.data_dir / "api_budget.json",
+                                                   settings.agent.daily_budget_usd))
         self.tools = AnalystTools(self.store, prices, self.exposures, self.ledger)
         self.is_liquid = is_liquid
-        self.max_deep_per_run = max_deep_per_run  # Opus runs only on the top events
+        # Deep analysis runs only on the top events of each sweep.
+        self.max_deep_per_run = max_deep_per_run or settings.agent.max_deep_per_run
 
     def collect(self, report: RunReport) -> list:
         new_docs = []
@@ -106,8 +107,8 @@ class AgentPipeline:
 
     def _deep(self, t, report: RunReport) -> None:
         a = self.s.agent
-        thesis = analyze(self.llm, a.analyst_model, self.tools, t)
-        rt = red_team(self.llm, a.redteam_model, self.store, thesis)
+        thesis = analyze(self.llm, a.analyst_model, self.tools, t, effort=a.analysis_effort)
+        rt = red_team(self.llm, a.redteam_model, self.store, thesis, effort=a.analysis_effort)
         now = datetime.now(timezone.utc)
         signal = {
             "signal_id": f"sig_{now:%Y-%m-%d}_{now:%H%M%S%f}",

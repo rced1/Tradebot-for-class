@@ -204,7 +204,7 @@ def test_pipeline_end_to_end(settings):
                               "certainty": "proposed", "suspicious_instructions": False, "rationale": "steel"})
 
     def analyst_fn(kw):
-        assert kw["model"] == "claude-opus-5-5" and kw["fallbacks"] == "default"
+        assert kw["model"] == "claude-sonnet-5-5" and kw["fallbacks"] == "default"
         assert all("strict" in t for t in kw["tools"])
         analyst_calls["n"] += 1
         if analyst_calls["n"] == 1:
@@ -237,8 +237,9 @@ def test_pipeline_end_to_end(settings):
 
 
 def test_budget_stops_runs(settings):
-    budget = TokenBudget(settings.data_dir / "b.json", 100)
-    budget.record("m", type("U", (), {"input_tokens": 90, "output_tokens": 20})())
+    budget = TokenBudget(settings.data_dir / "b.json", 0.01)
+    budget.record("claude-sonnet-5-5", type("U", (), {"input_tokens": 1000, "output_tokens": 1000})())
+    assert budget.used == pytest.approx(0.012)  # 1k in x $2/M + 1k out x $10/M
     with pytest.raises(BudgetExceeded):
         budget.check()
 

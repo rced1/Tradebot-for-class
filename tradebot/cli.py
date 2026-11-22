@@ -118,12 +118,18 @@ def _price_provider(args):
 
 
 def cmd_agent_run(args) -> int:
+    import os
+    if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
+            or os.environ.get("ANTHROPIC_PROFILE")):
+        print("agent-run skipped: no Claude API credentials (set ANTHROPIC_API_KEY in .env)")
+        return 0
     from tradebot.agent.collectors.feeds import default_collectors
     from tradebot.agent.pipeline import AgentPipeline
     pipe = AgentPipeline(SETTINGS, default_collectors(SETTINGS.agent.edgar_user_agent, SETTINGS.data_dir / "drop"),
                          prices=_price_provider(args), max_deep_per_run=args.max_deep)
     rep = pipe.run()
-    print(json.dumps(rep.__dict__, indent=2))
+    out = dict(rep.__dict__, api_spend_today_usd=round(pipe.llm.budget.used, 4))
+    print(json.dumps(out, indent=2))
     return 0
 
 
@@ -180,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
             sp.add_argument("--dry-run", action="store_true", help="compute and print orders without sending them")
             sp.add_argument("--force", action="store_true", help="run even if already run today")
         if name in ("agent-run", "schedule"):
-            sp.add_argument("--max-deep", type=int, default=10)
+            sp.add_argument("--max-deep", type=int, default=None, help="deep analyses per sweep (default from config)")
     args = p.parse_args(argv)
     return args.fn(args)
 

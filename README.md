@@ -19,12 +19,12 @@ tradebot/
     collectors/    Federal Register, SEC EDGAR, Congress.gov, Fed RSS, Alpaca news, JSONL drop folder
     sources.py     source store (hashed) + prompt-injection screen
     triage.py      Claude Haiku 5.5: tickers, event type, novelty, materiality 0-5
-    analyst.py     Claude Opus 5.5: 7-step method with read-only tools
+    analyst.py     Claude Sonnet 5.5 (cheap profile; Opus 5.5 optional): 7-step method, read-only tools
     redteam.py     second Claude call: fact-checks claims, can only lower conviction
     exposure_map/  quarterly 10-K/10-Q extraction per company
     schema.py      signal JSON schema + semantic validator ("no source, no signal")
     ledger.py      append-only hash-chained ledger + scorer + promotion gates
-    llm.py         SDK wrapper: daily token budget, refusal fallbacks
+    llm.py         SDK wrapper: daily dollar budget, refusal fallbacks
     pipeline.py    collect -> triage -> analyst -> red team -> validate -> ledger
   sleeves/         trend (A), carry (B), momentum_quality (C), mean_rev (D), crypto_carry (E), event (G)
   portfolio/       vol targeting, forecast combination, IDM, half-Kelly cap, no-trade buffer
@@ -81,11 +81,29 @@ flattens and writes `var/KILL`. Trading stays off until you delete that file.
 
 Alpaca rules it handles:
 - Shorts must be whole shares.
-- One order can't flip a position from long to short, so it sends a close and then an open.
+- One order can't flip a position between long and short, so it closes today and opens the
+  other side on the next run.
+- If an ETF isn't shortable at Alpaca, it's held flat instead of short.
 - Non-fractionable assets trade whole shares.
 
 `--broker local` runs the same cycle against a simulated account saved in
 `var/local_paper_account.json`.
+
+## News agent schedule and cost
+
+`scripts/agent_run.ps1` runs one agent sweep. Schedule it on weekdays at 5:30 AM and 1:15 PM
+Pacific. The second sweep lands before the 1:35 PM trading run, so new risk flags are in place
+first. Output goes to `vargent_run.log`. Without `ANTHROPIC_API_KEY`, the sweep is skipped
+and logged.
+
+The default is a cheap profile (`AgentConfig` in `tradebot/config.py`):
+- Haiku 5.5 triages every new item.
+- Sonnet 5.5 at medium effort runs the analyst and red team, on at most 3 events per sweep.
+- A hard cap of $1.00 per day of API spend stops sweeps once it's reached. Spend is tracked in
+  `var/api_budget.json` and printed after each sweep.
+
+Set a spend limit in the Claude Console as well. For the full-strength analyst, set
+`analyst_model` and `redteam_model` to `claude-opus-5-5`.
 
 ## Commands
 
@@ -105,7 +123,7 @@ Alpaca rules it handles:
 .venv\Scripts\python -m tradebot verify-ledger
 ```
 
-State (account state, run logs, price cache, ledger, sources, trial ledger, token budget,
+State (account state, run logs, price cache, ledger, sources, trial ledger, API budget,
 kill switch) lives in `var/`,
 or wherever `TRADEBOT_DATA_DIR` points.
 
@@ -134,9 +152,10 @@ or wherever `TRADEBOT_DATA_DIR` points.
 - **Red team** can only lower conviction. Unsupported claims are removed and penalised.
 - **Hard limits in code**: liquidity filter hook, ≤5 open theses, ≤5% per stock, stop
   sized to ≤1% equity, ≤10% of portfolio risk, no plain stock into binary events.
-- **Cost controls**: Haiku triages everything; Opus runs only on events with materiality ≥3,
-  capped per run. A persistent daily token budget stops runs once it is spent. The exposure map is cached.
-- Opus calls enable server-side refusal fallbacks (`fallbacks: "default"`).
+- **Cost controls**: Haiku triages everything. The analyst runs only on events with materiality ≥3,
+  capped at 3 per sweep. A persistent daily dollar budget stops runs once it is spent. The exposure
+  map is cached.
+- Sonnet/Opus calls enable server-side refusal fallbacks (`fallbacks: "default"`).
 
 ## Modes and gates
 
