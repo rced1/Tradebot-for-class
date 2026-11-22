@@ -79,8 +79,32 @@ class AgentConfig:
     edgar_user_agent: str = os.environ.get("EDGAR_USER_AGENT", "tradebot-research admin@example.invalid")
 
 
+@dataclass(frozen=True)
+class PaperTradingConfig:
+    """Phase 1 on Alpaca: trend sleeve A on liquid ETF proxies (no futures at
+    Alpaca). Picked for diversification across equities, rates, credit,
+    commodities and the dollar; all trade millions of dollars a day."""
+    universe: tuple[str, ...] = (
+        "SPY", "QQQ", "IWM", "EFA", "EEM",      # equities
+        "TLT", "IEF", "TIP", "LQD",             # rates / credit
+        "GLD", "SLV", "USO", "DBA", "DBC",      # commodities
+        "UUP", "FXY",                           # currencies (FXE dropped: same bet as UUP, inverted)
+        "VNQ",                                  # real estate
+    )
+    sleeves: tuple[str, ...] = ("trend",)
+    history_years: float = 5.0
+    # Treat 25% of ETF notional as "margin" for the risk layer's 30% cap,
+    # i.e. gross exposure stays under ~1.2x equity.
+    etf_margin_rate: float = 0.25
+    cost_bps: float = 3.0                   # one-way, liquid ETFs
+    max_order_equity_frac: float = 0.60     # fat-finger ceiling per order
+    min_trade_notional: float = 100.0
+    buffer_frac: float = 0.10
+
+
 @dataclass
 class Settings:
+    paper: PaperTradingConfig = field(default_factory=PaperTradingConfig)
     risk: RiskLimits = field(default_factory=RiskLimits)
     liquidity: LiquidityFilter = field(default_factory=LiquidityFilter)
     agent: AgentConfig = field(default_factory=AgentConfig)

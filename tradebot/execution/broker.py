@@ -4,13 +4,15 @@ It accepts target weights *only* as a `RiskDecision` from the risk layer,
 turns them into orders, applies fat-finger checks, routes large event-sleeve
 trades to human approval, and sends orders to a broker.
 
-PaperBroker is the default. AlpacaBroker talks to Alpaca's *paper* endpoint
-unless ALPACA_LIVE=1 is set explicitly.
+PaperBroker is a local simulator whose account persists to a JSON file.
+AlpacaBroker talks to Alpaca's *paper* endpoint unless ALPACA_LIVE=1 is set
+explicitly.
 """
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
@@ -45,6 +47,8 @@ class Fill:
 
 
 class Broker(ABC):
+    name = "broker"
+
     @abstractmethod
     def equity(self) -> float: ...
 
@@ -53,6 +57,13 @@ class Broker(ABC):
 
     @abstractmethod
     def submit(self, order: Order) -> Fill | None: ...
+
+    def last_equity(self) -> float | None:
+        """Equity at the previous close, if the broker knows it."""
+        return None
+
+    def prepare(self) -> None:
+        """Called once before a batch of orders (e.g. cancel stale open orders)."""
 
 
 @dataclass
@@ -63,9 +74,10 @@ class PaperBroker(Broker):
     prices: dict[str, float] = field(default_factory=dict)
     _pos: dict[str, float] = field(default_factory=dict)
     fills: list[Fill] = field(default_factory=list)
+    name = "local"
 
     def mark(self, prices: dict[str, float]) -> None:
-        self.prices.update(prices)
+        self.prices.update({k: v for k, v in prices.items() if v == v})
 
     def equity(self) -> float:
         return self.cash + sum(q * self.prices.get(s, 0.0) for s, q in self._pos.items())
@@ -83,29 +95,130 @@ class PaperBroker(Broker):
         self.fills.append(f)
         return f
 
+    # --- persistence, so the local paper account carries over between runs ---
+    def save(self, path: Path) -> None:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps({"cash": self.cash, "positions": self._pos, "prices": self.prices,
+                                          "slippage_bps": self.slippage_bps}, indent=1))
+
+    @classmethod
+    def load(cls, path: Path, starting_cash: float = 100_000.0) -> "PaperBroker":
+        p = Path(path)
+        if not p.exists():
+            return cls(cash=starting_cash)
+        d = json.loads(p.read_text())
+        return cls(cash=d["cash"], slippage_bps=d.get("slippage_bps", 2.0), prices=d.get("prices", {}),
+                   _pos=d.get("positions", {}))
+
 
 class AlpacaBroker(Broker):
-    """US equities via alpaca-py (`pip install alpaca-py`). Paper by default."""
+    """US stocks/ETFs via alpaca-py. Paper unless ALPACA_LIVE=1.
 
-    def __init__(self):
-        from alpaca.trading.client import TradingClient  # optional dependency
-        live = os.environ.get("ALPACA_LIVE") == "1"
-        self.client = TradingClient(os.environ["ALPACA_API_KEY_ID"], os.environ["ALPACA_API_SECRET_KEY"], paper=not live)
+    Alpaca rules handled here:
+      * short positions must be whole shares, and one order can't go from
+        long to short - crossing orders are split into close + open;
+      * fractional orders only for fractionable assets (DAY market orders);
+      * orders sent outside market hours queue for the next session.
+    """
+    name = "alpaca"
+
+    def __init__(self, client=None):
+        from tradebot.env import alpaca_keys
+        if client is None:
+            from alpaca.trading.client import TradingClient
+            key, secret = alpaca_keys()
+            self.live = os.environ.get("ALPACA_LIVE") == "1"
+            client = TradingClient(key, secret, paper=not self.live)
+        else:
+            self.live = False
+        self.client = client
+        self._pos: dict[str, float] | None = None
+        self._assets: dict[str, object] = {}
+        self.submitted: list[dict] = []
+        self.notes: list[str] = []
+
+    def account(self):
+        return self.client.get_account()
 
     def equity(self) -> float:
-        return float(self.client.get_account().equity)
+        return float(self.account().equity)
+
+    def last_equity(self) -> float | None:
+        le = getattr(self.account(), "last_equity", None)
+        return float(le) if le not in (None, "") else None
 
     def positions(self) -> dict[str, float]:
-        return {p.symbol: float(p.qty) for p in self.client.get_all_positions()}
+        out = {}
+        for p in self.client.get_all_positions():
+            q = float(p.qty)
+            side = str(getattr(p, "side", "")).lower()
+            if "short" in side and q > 0:
+                q = -q
+            out[p.symbol] = q
+        self._pos = dict(out)
+        return out
+
+    def prepare(self) -> None:
+        acct = self.account()
+        if getattr(acct, "trading_blocked", False) or getattr(acct, "account_blocked", False):
+            raise RuntimeError("Alpaca account is blocked from trading")
+        # A daily rebalancer owns this account: stale orders from an earlier run
+        # would double up with today's, so cancel them first.
+        self.client.cancel_orders()
+        self.positions()
+
+    def _asset(self, symbol: str):
+        if symbol not in self._assets:
+            self._assets[symbol] = self.client.get_asset(symbol)
+        return self._assets[symbol]
+
+    def plan_qtys(self, symbol: str, delta: float) -> list[float]:
+        """Turn a desired change into the order quantities Alpaca will accept."""
+        if self._pos is None:
+            self.positions()
+        cur = self._pos.get(symbol, 0.0)
+        target = cur + delta
+        asset = self._asset(symbol)
+        fractionable = bool(getattr(asset, "fractionable", False))
+
+        def whole(x: float) -> float:
+            return float(math.trunc(x))  # toward zero: never oversize
+
+        if target < 0 and not getattr(asset, "shortable", False):
+            # Can't short it here: go flat instead (closing any long).
+            log.warning("%s is not shortable at Alpaca; target clamped to 0", symbol)
+            self.notes.append(f"{symbol}: not shortable at Alpaca, held flat instead of short")
+            target = 0.0
+        if cur * target < 0:
+            # Crossing zero. Alpaca rejects opening the new side while the
+            # closing order is still pending, so close today and let the next
+            # daily run open the other side.
+            self.notes.append(f"{symbol}: flipping sides - closing today, opening next run")
+            return [-cur]
+        legs = []
+        if target < 0:                             # shorts: whole shares only
+            leg = whole(target) - cur
+        else:
+            leg = target - cur
+            if not fractionable or cur < 0:
+                leg = whole(target) - whole(cur)
+            else:
+                leg = round(leg, 6)
+        if abs(leg) > 0:
+            legs.append(leg)
+        return [q for q in legs if abs(q) > 1e-9]
 
     def submit(self, order: Order) -> Fill | None:
         from alpaca.trading.enums import OrderSide, TimeInForce
         from alpaca.trading.requests import MarketOrderRequest
-        req = MarketOrderRequest(symbol=order.symbol, qty=abs(order.qty),
-                                 side=OrderSide.BUY if order.qty > 0 else OrderSide.SELL,
-                                 time_in_force=TimeInForce.DAY)
-        self.client.submit_order(req)
-        return None  # fills arrive asynchronously; reconcile in monitor/
+        for q in self.plan_qtys(order.symbol, order.qty):
+            req = MarketOrderRequest(symbol=order.symbol, qty=abs(q),
+                                     side=OrderSide.BUY if q > 0 else OrderSide.SELL,
+                                     time_in_force=TimeInForce.DAY)
+            res = self.client.submit_order(req)
+            self._pos[order.symbol] = self._pos.get(order.symbol, 0.0) + q
+            self.submitted.append({"symbol": order.symbol, "qty": q, "id": str(getattr(res, "id", ""))})
+        return None  # fills arrive asynchronously; the next run reconciles
 
 
 class ApprovalQueue:
@@ -132,6 +245,7 @@ class ExecutionReport:
     rejected: list[str] = field(default_factory=list)
     awaiting_approval: list[Order] = field(default_factory=list)
     fills: list[Fill] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
 
 
 class Executor:
@@ -150,25 +264,28 @@ class Executor:
         eq = self.broker.equity()
         cur = self.broker.positions()
         orders = []
-        for sym, w in decision.targets.items():
+        for sym in sorted(set(decision.targets.index) | set(cur)):
+            w = float(decision.targets.get(sym, 0.0))
             px = float(prices.get(sym, float("nan")))
             if not px or px != px:
                 continue
             target_qty = w * eq / px
             delta = target_qty - cur.get(sym, 0.0)
-            if abs(delta * px) < self.min_trade_notional:
+            if abs(delta * px) < self.min_trade_notional and not (w == 0 and cur.get(sym)):
                 continue
-            orders.append(Order(sym, round(delta, 4), px, abs(delta * px), "event" if sym in event_symbols else ""))
+            orders.append(Order(sym, round(delta, 6), px, abs(delta * px), "event" if sym in event_symbols else ""))
         return orders
 
     def execute(self, decision: RiskDecision, prices: pd.Series, event_symbols: set[str] = frozenset(),
-                expected_trade_weights: pd.Series | None = None) -> ExecutionReport:
+                expected_trade_weights: pd.Series | None = None, dry_run: bool = False) -> ExecutionReport:
         """`expected_trade_weights`: the weight change the risk layer expects
-        (target - its own view of current). Computed independently of the
-        broker's positions, so a position/units mismatch shows up as a
-        fat-finger rejection instead of a huge order. When the kill switch is
-        tripped, flattening orders bypass the size checks."""
+        (target - its own view of current). A position/units mismatch then
+        shows up as a fat-finger rejection instead of a huge order. When the
+        kill switch is tripped, flattening orders bypass the size checks.
+        `dry_run` builds and checks orders without sending them."""
         rep = ExecutionReport()
+        if not dry_run:
+            self.broker.prepare()
         eq = self.broker.equity()
         for o in self.build_orders(decision, prices, event_symbols):
             if expected_trade_weights is not None:
@@ -183,7 +300,14 @@ class Executor:
                 rep.awaiting_approval.append(o)
                 continue
             rep.orders.append(o)
-            f = self.broker.submit(o)
+            if dry_run:
+                continue
+            try:
+                f = self.broker.submit(o)
+            except Exception as e:  # one rejected order must not stop the rest
+                log.error("order %s %s failed: %s", o.symbol, o.qty, e)
+                rep.errors.append(f"{o.symbol}: {e}")
+                continue
             if f:
                 rep.fills.append(f)
         return rep

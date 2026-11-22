@@ -44,7 +44,7 @@ class RunReport:
 
 class AgentPipeline:
     def __init__(self, settings: Settings, collectors: list[Collector],
-                 prices: Callable[[], pd.DataFrame], llm: ClaudeClient | None = None,
+                 prices: Callable[[list[str]], pd.DataFrame], llm: ClaudeClient | None = None,
                  is_liquid: Callable[[str], bool] | None = None, max_deep_per_run: int = 10):
         self.s = settings
         self.collectors = collectors

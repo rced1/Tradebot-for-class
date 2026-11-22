@@ -224,7 +224,7 @@ def test_pipeline_end_to_end(settings):
     px = pd.DataFrame({"XYZ": 100.0, "XLB": 50.0}, index=idx)
     llm = ClaudeClient(TokenBudget(settings.data_dir / "b.json", 1_000_000), client=fake)
     noise = fr_doc(id="fr_other", text="Unrelated notice about fisheries.", title="Fisheries")
-    pipe = AgentPipeline(settings, [ListCollector([fr_doc(), noise])], prices=lambda: px, llm=llm)
+    pipe = AgentPipeline(settings, [ListCollector([fr_doc(), noise])], prices=lambda syms=None: px, llm=llm)
     rep = pipe.run()
     assert rep.new == 2 and rep.triaged == 2 and rep.material == 2
     assert len(rep.accepted) >= 1, rep

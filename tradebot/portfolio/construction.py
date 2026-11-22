@@ -91,9 +91,11 @@ def vol_target_overlay(weights: pd.DataFrame, prices: pd.DataFrame, vol_target: 
 def apply_buffer(target: pd.Series, current: pd.Series, buffer_frac: float = 0.10) -> pd.Series:
     """No-trade buffer: only move a position when it is more than
     `buffer_frac` of its own target size (or of the average absolute target)
-    away; then trade to the edge of the buffer, not the centre."""
+    away; then trade to the edge of the buffer, not the centre. A zero
+    target means exit, so it gets no buffer and the position closes fully."""
     target, current = target.align(current, fill_value=0.0)
     width = buffer_frac * np.maximum(target.abs(), target.abs().mean())
+    width = width.where(target != 0, 0.0)
     lo, hi = target - width, target + width
     return current.clip(lower=lo, upper=hi)
 

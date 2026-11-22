@@ -114,8 +114,9 @@ class AlpacaNewsCollector(Collector):
     URL = "https://data.alpaca.markets/v1beta1/news"
 
     def __init__(self, limit: int = 50):
-        self.key = os.environ.get("ALPACA_DATA_KEY_ID")
-        self.secret = os.environ.get("ALPACA_DATA_SECRET_KEY")
+        # Same keys as the paper account; separate data keys still work.
+        self.key = os.environ.get("ALPACA_DATA_KEY_ID") or os.environ.get("ALPACA_API_KEY_ID")
+        self.secret = os.environ.get("ALPACA_DATA_SECRET_KEY") or os.environ.get("ALPACA_API_SECRET_KEY")
         self.limit = limit
 
     def fetch(self) -> list[SourceDoc]:

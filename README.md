@@ -46,6 +46,47 @@ py -3.14 -m venv .venv
 .venv\Scripts\python -m pytest
 ```
 
+## Paper trading on Alpaca
+
+Phase 1 runs trend sleeve A on 17 liquid ETFs (`PaperTradingConfig.universe` in
+`tradebot/config.py`). It uses ETFs because futures aren't available at Alpaca.
+
+1. Copy `.env.example` to `.env` and paste in your Alpaca **paper** API keys.
+2. Check the connection. This places no orders:
+   ```powershell
+   .venv\Scripts\python -m tradebot alpaca-check
+   ```
+3. Preview today's orders without sending them:
+   ```powershell
+   .venv\Scripts\python -m tradebot daily-run --dry-run
+   ```
+4. Run it for real once a day after the US close. Orders are DAY market orders, so ones sent
+   after the close queue for the next open:
+   ```powershell
+   .venv\Scripts\python -m tradebot daily-run
+   ```
+   To schedule it on weekdays at 1:35 PM Pacific, point Windows Task Scheduler at
+   `powershell -ExecutionPolicy Bypass -File scripts\daily_run.ps1`. Output goes to `var\daily_run.log`.
+
+Each run:
+- downloads 5 years of adjusted daily closes;
+- cancels any orders still open from earlier runs, since the bot assumes it owns the paper account;
+- trades only the change from the current positions, after the no-trade buffer;
+- passes everything through the risk layer;
+- saves state to `var/` (high-water mark, equity history, expected positions) and a log in `var/runs/`.
+
+It refuses to run twice on one day unless you pass `--force`. If yesterday's expected positions
+don't match what Alpaca holds, it raises a reconciliation alert. If the drawdown hits −20%, it
+flattens and writes `var/KILL`. Trading stays off until you delete that file.
+
+Alpaca rules it handles:
+- Shorts must be whole shares.
+- One order can't flip a position from long to short, so it sends a close and then an open.
+- Non-fractionable assets trade whole shares.
+
+`--broker local` runs the same cycle against a simulated account saved in
+`var/local_paper_account.json`.
+
 ## Commands
 
 ```powershell
@@ -53,18 +94,19 @@ py -3.14 -m venv .venv
 .venv\Scripts\python -m tradebot backtest --sleeves trend carry momentum_quality
 .venv\Scripts\python -m tradebot backtest --prices my_closes.csv --sleeves trend
 
-# One daily paper-trading cycle: forecasts -> portfolio -> risk layer -> paper broker
-.venv\Scripts\python -m tradebot paper-step --sleeves trend
+# One daily paper-trading cycle (see "Paper trading on Alpaca")
+.venv\Scripts\python -m tradebot daily-run --dry-run
 
-# One agent sweep (needs Claude API credentials; see below)
-.venv\Scripts\python -m tradebot agent-run --prices my_closes.csv
+# One agent sweep (needs Claude API credentials; prices come from Alpaca if keys are set)
+.venv\Scripts\python -m tradebot agent-run
 
 # Score signals whose horizon has passed, print metrics and promotion gates
 .venv\Scripts\python -m tradebot score-ledger --prices my_closes.csv
 .venv\Scripts\python -m tradebot verify-ledger
 ```
 
-State (ledger, sources, trial ledger, token budget, kill switch) lives in `var/`,
+State (account state, run logs, price cache, ledger, sources, trial ledger, token budget,
+kill switch) lives in `var/`,
 or wherever `TRADEBOT_DATA_DIR` points.
 
 ## Environment variables
@@ -74,8 +116,9 @@ or wherever `TRADEBOT_DATA_DIR` points.
 | `ANTHROPIC_API_KEY` (or an `ant auth login` profile) | agent |
 | `EDGAR_USER_AGENT` – e.g. `"YourName research you@example.com"` (SEC requires contact info) | EDGAR collector |
 | `CONGRESS_API_KEY` (free, api.data.gov) | Congress collector (skipped if unset) |
-| `ALPACA_DATA_KEY_ID`, `ALPACA_DATA_SECRET_KEY` | news collector (skipped if unset) |
-| `ALPACA_API_KEY_ID`, `ALPACA_API_SECRET_KEY`, `ALPACA_LIVE=1` to leave paper | `AlpacaBroker` only (`pip install alpaca-py`) |
+| `ALPACA_API_KEY_ID`, `ALPACA_API_SECRET_KEY` | paper broker, price data, news collector |
+| `ALPACA_DATA_FEED` (`sip` default, falls back to `iex`) | price data |
+| `ALPACA_LIVE=1` – leaves paper trading; don't set it | `AlpacaBroker` |
 | `SLACK_WEBHOOK_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | alerts |
 
 ## How the agent is kept safe
@@ -107,8 +150,9 @@ and hit rate by event type. These are the doc's "what to measure" table and prom
 
 ## Not built yet
 
-- Futures roll/continuous-contract data and the carry input (`carry_annual`). Interactive
-  Brokers (`ib_async`) and CCXT broker adapters. Only `PaperBroker` and an Alpaca paper adapter exist.
+- Futures roll/continuous-contract data and the carry input (`carry_annual`), so sleeve B can't run
+  on Alpaca. Sleeve C needs a stock universe plus fundamentals. Interactive Brokers (`ib_async`) and
+  CCXT adapters don't exist yet.
 - PostgreSQL/TimescaleDB storage (JSONL files stand in), pgvector dedup, Prefect/Docker, and
   Grafana dashboards.
 - Claude web search in the analyst. It is left out because search results can't be stored as

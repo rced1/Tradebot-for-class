@@ -92,7 +92,7 @@ TOOLS = [
 @dataclass
 class AnalystTools:
     store: SourceStore
-    prices: Callable[[], pd.DataFrame]
+    prices: Callable[[list[str]], pd.DataFrame]  # fetches the symbols it's asked for
     exposures: ExposureMap
     ledger: SignalLedger
 
@@ -115,7 +115,7 @@ class AnalystTools:
                             "primary": d.is_primary} for d in hits[:20]])
 
     def _t_price_move(self, symbol: str, sector_etf: str, since: str) -> str:
-        px = self.prices()
+        px = self.prices([symbol, sector_etf])
         missing = [s for s in (symbol, sector_etf) if s not in px]
         if missing:
             return json.dumps({"error": f"no price data for {missing}"})
