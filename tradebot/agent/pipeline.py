@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 import pandas as pd
@@ -18,12 +18,12 @@ from tradebot.config import Settings
 from .analyst import PROMPT_VERSION as ANALYST_PV, AnalystTools, analyze
 from .collectors.base import Collector
 from .exposure_map.exposure import ExposureMap
-from .ledger import SignalLedger
+from .ledger import SignalLedger, naive
 from .llm import BudgetExceeded, ClaudeClient, ModelRefused, TokenBudget
 from .redteam import PROMPT_VERSION as REDTEAM_PV, red_team
 from .schema import validate_signal
 from .sources import SourceStore
-from .triage import triage
+from .triage import TriageResult, triage
 
 log = logging.getLogger(__name__)
 
@@ -92,17 +92,44 @@ class AgentPipeline:
                 material.append(t)
         report.material = len(material)
 
-        material.sort(key=lambda t: (t.materiality, t.novelty), reverse=True)
+        self._deep_many(material, report)
+        return report
+
+    def _deep_many(self, material: list, report: RunReport) -> None:
+        material = sorted(material, key=lambda t: (t.materiality, t.novelty), reverse=True)
         for t in material[: self.max_deep_per_run]:
             if report.budget_stopped:
                 break
             try:
                 self._deep(t, report)
+                self.ledger.append_event("deep_done", {"source_id": t.source_id})
             except BudgetExceeded:
                 report.budget_stopped = True
             except Exception as e:  # one bad event must not kill the run
                 log.exception("deep analysis failed for %s", t.source_id)
                 report.errors.append(f"analyst {t.source_id}: {e}")
+                self.ledger.append_event("deep_error", {"source_id": t.source_id, "error": str(e)[:500]})
+
+    def retry_failed(self, days: int = 1) -> RunReport:
+        """Deep-analyse material items from the last `days` days that never got a
+        finished analysis (errors, or skipped by the per-sweep cap). Collected
+        items are deduplicated, so a normal sweep would never revisit them."""
+        report = RunReport()
+        a = self.s.agent
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        done = {r["payload"]["source_id"] for r in self.ledger.records("deep_done")}
+        seen, todo = set(), []
+        for r in self.ledger.records("triage"):
+            if naive(r["recorded_at"]) < naive(cutoff):
+                continue
+            t = TriageResult(**r["payload"])
+            if t.source_id in done or t.source_id in seen or t.source_id not in self.store:
+                continue
+            if t.is_material(a.materiality_threshold):
+                seen.add(t.source_id)
+                todo.append(t)
+        report.material = len(todo)
+        self._deep_many(todo, report)
         return report
 
     def _deep(self, t, report: RunReport) -> None:

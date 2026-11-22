@@ -106,7 +106,9 @@ def run_daily(settings: Settings, broker: Broker, prices: pd.DataFrame, dry_run:
         equity=equity, high_water_mark=state.high_water_mark, day_pnl=day_pnl,
         expected_daily_vol=settings.risk.portfolio_vol_target / 16, as_of=as_of,
         stale_symbols=is_stale(prices, as_of, settings.risk.max_data_staleness_days),
-        risk_flags=SignalLedger(settings.ledger_path).active_risk_flags(as_of),
+        # Flags are checked at the actual run time (UTC), not midnight, so a flag
+        # raised by this morning's agent sweep applies to this afternoon's run.
+        risk_flags=SignalLedger(settings.ledger_path).active_risk_flags(pd.Timestamp(now).tz_convert("UTC")),
         margin_rates={s: P.etf_margin_rate for s in targets.index},
     )
     rm = RiskManager(settings.risk, KillSwitch(settings.data_dir / "KILL"))

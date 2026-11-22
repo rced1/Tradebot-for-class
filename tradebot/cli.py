@@ -127,7 +127,7 @@ def cmd_agent_run(args) -> int:
     from tradebot.agent.pipeline import AgentPipeline
     pipe = AgentPipeline(SETTINGS, default_collectors(SETTINGS.agent.edgar_user_agent, SETTINGS.data_dir / "drop"),
                          prices=_price_provider(args), max_deep_per_run=args.max_deep)
-    rep = pipe.run()
+    rep = pipe.retry_failed() if getattr(args, "retry_failed", False) else pipe.run()
     out = dict(rep.__dict__, api_spend_today_usd=round(pipe.llm.budget.used, 4))
     print(json.dumps(out, indent=2))
     return 0
@@ -187,6 +187,8 @@ def main(argv: list[str] | None = None) -> int:
             sp.add_argument("--force", action="store_true", help="run even if already run today")
         if name in ("agent-run", "schedule"):
             sp.add_argument("--max-deep", type=int, default=None, help="deep analyses per sweep (default from config)")
+            sp.add_argument("--retry-failed", action="store_true",
+                            help="no collection: re-run deep analysis on the last day's material items that never finished")
     args = p.parse_args(argv)
     return args.fn(args)
 

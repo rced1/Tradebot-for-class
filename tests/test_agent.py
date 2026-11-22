@@ -205,7 +205,7 @@ def test_pipeline_end_to_end(settings):
 
     def analyst_fn(kw):
         assert kw["model"] == "claude-sonnet-5-5" and kw["fallbacks"] == "default"
-        assert all("strict" in t for t in kw["tools"])
+        assert not any(t.get("strict") for t in kw["tools"])  # strict tools + strict output = grammar too large
         analyst_calls["n"] += 1
         if analyst_calls["n"] == 1:
             return tool_response("price_move", {"symbol": "XYZ", "sector_etf": "XLB", "since": "2026-11-20T00:00:00Z"})
@@ -266,3 +266,32 @@ def test_agent_package_has_no_order_path():
 ])
 def test_schedule(ts, expected):
     assert due_jobs(pd.Timestamp(ts, tz=PT).to_pydatetime()) == expected
+
+
+def test_retry_failed_reruns_unfinished_analysis(settings):
+    state = {"fail": True}
+
+    def triage_fn(kw):
+        return text_response({"tickers": ["XYZ"], "event_type": "trade_policy", "novelty": 4, "materiality": 4,
+                              "certainty": "proposed", "suspicious_instructions": False, "rationale": "steel"})
+
+    def analyst_fn(kw):
+        if state["fail"]:
+            raise RuntimeError("grammar too large")
+        return text_response(thesis())
+
+    def redteam_fn(kw):
+        return text_response({"claim_checks": [], "opposite_case": "x", "verdict": "keep",
+                              "revised_convictions": [{"symbol": "XYZ", "conviction": 0.6}]})
+
+    fake = FakeAnthropic({"You triage": triage_fn, "You are the analyst": analyst_fn,
+                          "You are an adversarial reviewer": redteam_fn})
+    llm = ClaudeClient(TokenBudget(settings.data_dir / "b.json", 100.0), client=fake)
+    pipe = AgentPipeline(settings, [ListCollector([fr_doc()])], prices=lambda syms=None: pd.DataFrame(), llm=llm)
+    rep = pipe.run()
+    assert rep.errors and not rep.accepted
+    assert pipe.run().new == 0                      # deduped: a normal sweep won't revisit it
+    state["fail"] = False
+    rep2 = pipe.retry_failed()
+    assert rep2.material == 1 and len(rep2.accepted) == 1
+    assert pipe.retry_failed().material == 0        # finished items aren't retried again

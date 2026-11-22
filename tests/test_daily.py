@@ -163,3 +163,18 @@ def test_unpriced_holding_is_left_and_noted(settings, px):
     r = run_daily(settings, b, px, dry_run=True, now=day(px))
     assert "ZZZ" not in {o["symbol"] for o in r.orders}
     assert any("ZZZ" in n for n in r.notes)
+
+
+def test_same_day_flag_applies_to_afternoon_run(settings, px):
+    from tradebot.agent.ledger import SignalLedger
+    run_at = day(px)  # 16:30 New York time
+    led = SignalLedger(settings.ledger_path)
+    morning = (pd.Timestamp(run_at).tz_convert("UTC") - pd.Timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    led.append_signal({"signal_id": "sig_2026-01-01_a", "created_at": morning, "positions": [],
+                       "risk_flags": [{"symbol": "SPY", "flag": "binary_regulatory_event",
+                                       "until": (pd.Timestamp(run_at) + pd.Timedelta(days=3)).date().isoformat()}]})
+    b = PaperBroker(cash=100_000)
+    b.mark(px.iloc[-1].to_dict())
+    r = run_daily(settings, b, px, now=run_at, dry_run=True)
+    assert "SPY" not in {o["symbol"] for o in r.orders}
+    assert any("SPY" in v for v in r.vetoes)

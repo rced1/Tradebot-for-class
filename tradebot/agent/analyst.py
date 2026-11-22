@@ -63,7 +63,10 @@ When finished with tools, reply with only the thesis JSON."""
 
 
 def _tool(name: str, description: str, props: dict, required: list[str]) -> dict:
-    return {"name": name, "description": description, "strict": True,
+    # Not `strict`: strict tools plus the strict thesis output format compile to a
+    # grammar the API rejects as too large. Inputs are simple strings, and a bad
+    # call fails inside AnalystTools.run and goes back to the model as a tool error.
+    return {"name": name, "description": description,
             "input_schema": {"type": "object", "properties": props, "required": required,
                              "additionalProperties": False}}
 
