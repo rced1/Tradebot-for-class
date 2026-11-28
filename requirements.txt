@@ -1,0 +1,7 @@
+numpy>=2.0
+pandas>=2.2
+anthropic>=2.12
+jsonschema>=4.0
+tzdata
+pytest>=8.0
+alpaca-py>=0.45
